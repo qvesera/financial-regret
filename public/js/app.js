@@ -513,6 +513,11 @@ async function flushCovers() {
   if (coverPending.size) flushCovers();   // keep draining the queue
 }
 
+// Refused popups, kept per kind so a rebuild of the paste cards (any
+// renderAll) restores the right URL. A popup failure never consumes the OAuth
+// state — the pasted landing URL must still carry the same `state`.
+const pendingAuth = {};   // kind -> { url, message, open }
+
 function renderAll() {
   state.accounts = linkedAccounts();
   if (state.platform && state.platform !== "All" && !state.games.some((g) => g.platform === state.platform)) {
@@ -568,6 +573,22 @@ function renderAll() {
   // visitor has entered prices of their own, so say so — only while it is true.
   view.setBasisNote(state.games.filter((g) => g.edited).length);
   view.render(state);
+  // A rebuild (keys saved, scan, account change) re-creates the paste blocks,
+  // which start the fallback hidden and empty. If one was open, put the URL
+  // back so the visitor never has to re-run Connect to get it again.
+  for (const kind of ["gog", "epic", "amazon"]) {
+    const fb = document.getElementById(`${kind}-auth-fallback`);
+    const pending = pendingAuth[kind];
+    if (fb && pending && pending.open) {
+      const input = fb.querySelector("input");
+      if (input) input.value = pending.url;
+      const msg = fb.querySelector(".auth-fallback-msg");
+      if (msg) msg.textContent = pending.message;
+      const err = document.getElementById(`${kind}-error`);
+      if (err) { err.textContent = pending.message; err.hidden = false; }
+      fb.hidden = false;
+    }
+  }
   // An open inspector follows every render — a Save inside it used to update
   // the dashboard behind it and leave its own rows stale.
   refreshDrawer();
@@ -1001,6 +1022,53 @@ function goToKeysCard() {
   if (first && typeof first.focus === "function") first.focus({ preventScroll: true });
 }
 
+/** Fill in the auth URL from a refused popup and reveal the fallback block.
+ *  The URL/message live in pendingAuth so a rebuild cannot lose them. */
+function showAuthFallback(kind, url, message) {
+  pendingAuth[kind] = {
+    url: url || (pendingAuth[kind] && pendingAuth[kind].url) || "",
+    message: message || (pendingAuth[kind] && pendingAuth[kind].message) || "",
+    open: true,
+  };
+  const box = document.getElementById(`${kind}-paste`);
+  if (box) box.open = true;
+  const fb = document.getElementById(`${kind}-auth-fallback`);
+  if (!fb) return;
+  const input = fb.querySelector("input");
+  if (input) input.value = pendingAuth[kind].url || "";
+  const msg = fb.querySelector(".auth-fallback-msg");
+  if (msg) msg.textContent = pendingAuth[kind].message || "Popups are unavailable in this window.";
+  const err = document.getElementById(`${kind}-error`);
+  if (err) { err.textContent = pendingAuth[kind].message || ""; err.hidden = false; }
+  fb.hidden = false;
+  if (input && typeof input.focus === "function") {
+    try { input.focus({ preventScroll: true }); } catch { input.focus(); }
+  }
+}
+
+/** Open an auth URL in a popup; when that is impossible (no window.open, the
+ *  popup is blocked, or the runtime returns nothing), keep the app open and
+ *  offer the URL to copy and open by hand instead. Never navigates the same
+ *  tab — the provider's sign-in has to happen elsewhere so this page can keep
+ *  the OAuth state. Returns true when the popup opened. */
+function openAuthPopup(url, name, kind, message) {
+  ensurePasteSurface(kind);
+  let w;
+  try {
+    if (typeof window.open !== "function") throw new Error("window.open is not available");
+    w = window.open(url, name, "width=520,height=700");
+  } catch (e) {
+    console.warn("popup open failed:", e);   // raw error for the console only
+    showAuthFallback(kind, url, message);
+    return false;
+  }
+  if (!w) {
+    showAuthFallback(kind, url, message);
+    return false;
+  }
+  return true;
+}
+
 function linkPlatform(platform) {
   // The receipt is spent the moment a new link begins.
   state.forgot = false;
@@ -1022,25 +1090,23 @@ function linkPlatform(platform) {
   if (platform === "steam") {
     window.location.href = api.loginSteam(`${window.location.origin}/steam-callback.html`);
   } else if (platform === "gog") {
-    ensurePasteSurface(platform);
-    api.loginGog()
-      .then((url) => {
-        const w = window.open(url, "gog-link", "width=520,height=700");
-        if (!w) showFormError("gog", "Popup blocked — allow popups, then paste the redirect URL below.");
-      })
-      .catch((e) => showFormError("gog", String(e && e.message ? e.message : e)));
+    // loginGog is synchronous, so the popup opens inside the click gesture:
+    // an async hop makes popup blockers treat it as user-intent-less.
+    if (!openAuthPopup(api.loginGog(), "gog-link", "gog",
+      "Popups are unavailable here — open the sign-in link below in a new tab, sign in, then paste the landing URL."));
   } else if (platform === "epic") {
-    ensurePasteSurface(platform);
-    const w = window.open(api.loginEpic(), "epic-link", "width=520,height=700");
-    if (!w) showFormError("epic", "Popup blocked — allow popups, then paste the JSON page below.");
+    // Already synchronous; the helper owns the missing/throwing/blocked cases.
+    if (!openAuthPopup(api.loginEpic(), "epic-link", "epic",
+      "Popups are unavailable here — open the sign-in link below in a new tab, sign in, then paste the JSON page."));
   } else if (platform === "amazon") {
-    ensurePasteSurface(platform);
+    // Still async (PKCE digest), so the popup may still be blocked by the
+    // callback; the same helper and fallback cover that.
     api.loginAmazon()
       .then(({ url }) => {
-        const w = window.open(url, "amazon-link", "width=520,height=700");
-        if (!w) showFormError("amazon", "Popup blocked — allow popups, then paste the redirect URL below.");
+        openAuthPopup(url, "amazon-link", "amazon",
+          "Popups are unavailable here — open the sign-in link below in a new tab, sign in, then paste the redirect URL.");
       })
-      .catch((e) => showFormError("amazon", String((e && e.message) || e)));
+      .catch((e) => showFormError("amazon", "Could not build the sign-in link."));
   } else if (platform === "psn") {
     // No sign-in, no popup, no credential — one field and one action. The
     // card's own button submits whatever has been typed (Enter in the field
@@ -1407,6 +1473,37 @@ async function shareExport() {
   view.exportStatus("No share sheet here — the PNG was saved instead.");
 }
 
+/** Copy the sign-in URL shown by a popup fallback. Prefers the clipboard;
+ *  when it is absent or refuses, selects the read-only field so the visitor
+ *  can copy by hand — the URL is still there, just not stolen silently. */
+function copyAuthUrl(kind) {
+  const fb = document.getElementById(`${kind}-auth-fallback`);
+  const input = fb && fb.querySelector("input");
+  const url = input ? input.value : "";
+  const msg = document.getElementById(`${kind}-error`);
+  if (!url) { if (msg) msg.textContent = "There is no link to copy yet — start again."; return; }
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard
+        && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(url).then(
+        () => { if (msg) msg.textContent = "Copied — open that link in a new tab, sign in, then paste what you land on below."; },
+        () => selectAuthUrl(input, kind));
+      return;
+    }
+  } catch { /* fall through */ }
+  selectAuthUrl(input, kind);
+}
+
+/** Show the URL in the error slot and select it: copyable, and no false
+ *  "Copied!" when the clipboard is not available. */
+function selectAuthUrl(input, kind) {
+  if (input && typeof input.select === "function") {
+    try { input.select(); } catch { input.focus && input.focus(); }
+  }
+  const msg = document.getElementById(`${kind}-error`);
+  if (msg) msg.textContent = "Copy is unavailable here — the link is selected: Ctrl/Cmd-C to copy, or open it directly.";
+}
+
 async function copyExportLink() {
   const spec = currentExportSpec();
   if (!spec) return view.exportStatus("Nothing to export in this view.");
@@ -1612,6 +1709,11 @@ function onClick(e) {
     case "submit-gog": submitPaste("gog"); break;
     case "submit-epic": submitPaste("epic"); break;
     case "submit-amazon": submitPaste("amazon"); break;
+    // Popup fallback: copy the sign-in URL the fallback holds. The clipboard is
+    // the preference, but the field stays readable either way — if copy is
+    // refused (or absent, as in non-browser runtimes) the URL is left selected
+    // so the visitor can take it with Ctrl/Cmd-C.
+    case "copy-auth-url": copyAuthUrl(t.dataset.kind); break;
     // PlayStation has no submit button on the card — its Connect button
     // submits the field (and Enter does too), so there is no "submit-psn"
     // action to dispatch to. See view.pasteBlock(..., withButton = false).

@@ -112,13 +112,34 @@ function descend(root, pred) {
   return null;
 }
 
-/** Build a predicate from "#id", ".class", compound ".a.b", "tag", or a comma-separated list. */
+/** Build a predicate from "#id", ".class", compound ".a.b", "tag", "tag.cls",
+ *  "[attr]", "[attr=value]", or comma lists. */
 function matches(sel) {
   const parts = String(sel).split(",").map((s) => s.trim()).filter(Boolean);
   return (n) => parts.some((p) => {
+    // Bare id / class selectors.
     if (p[0] === "#") return n.id === p.slice(1);
     if (p[0] === ".") return p.slice(1).split(".").every((c) => n.classList.contains(c));
-    return n.tagName === p.toUpperCase();
+    // Split a compound like "button.small[data-action=x]" into tag, classes, attrs.
+    const tagM = /^([a-zA-Z][\w-]*)?/.exec(p)[1];
+    let rest = tagM ? p.slice(tagM.length) : p;
+    const tag = tagM ? tagM.toUpperCase() : null;
+    if (tag && n.tagName !== tag) return false;
+    // classes
+    for (const c of rest.match(/\.([\w-]+)/g) || []) {
+      if (!n.classList.contains(c.slice(1))) return false;
+    }
+    rest = rest.replace(/\.[\w-]+/g, "");
+    // attributes
+    for (const m of rest.matchAll(/\[([\w-]+)(?:=["']([^"']*)["'])?\]/g)) {
+      const key = m[1].replace(/^data-/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+      const present = key in n.dataset;
+      if (m[2] === undefined) { if (!present) return false; }
+      else if (!present || String(n.dataset[key]) !== m[2]) return false;
+    }
+    // leftover non-empty junk is not supported
+    if (rest.replace(/\[[\w-]+(?:=["'][^"']*["'])?\]/g, "") !== "") return false;
+    return true;
   });
 }
 
