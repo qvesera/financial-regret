@@ -314,6 +314,32 @@ button { cursor: pointer; font-family: inherit; }
 
 .paste .button.small { margin-top: 0.5rem; }
 
+/* Popup fallback: the sign-in URL when a new tab cannot be opened. Shown only
+ * when a Connect was refused; hidden by default. */
+.auth-fallback {
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.6rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 0;
+}
+.auth-fallback-msg { margin: 0 0 0.4rem; color: var(--text); }
+.auth-fallback-url {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0.4rem 0.5rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 0;
+  color: var(--text);
+  font-size: 0.78rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.auth-fallback-url:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.auth-fallback .button.small { margin-top: 0.4rem; }
+.auth-fallback-note { margin: 0.4rem 0 0; color: var(--muted); font-size: 0.76rem; }
+
 .form-error {
   color: var(--danger);
   font-size: 0.8rem;

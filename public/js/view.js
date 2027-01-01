@@ -883,6 +883,33 @@ export const view = {
     err.id = `${kind}-error`;
     err.hidden = true;
     d.appendChild(input);
+    // Only popup platforms get the fallback; PSN's field is an online ID, not a
+    // redirect, so there is no sign-in URL to fall back to.
+    const fb = kind === "psn" ? null : this.el("div", "auth-fallback");
+    if (fb) {
+      fb.id = `${kind}-auth-fallback`;
+      fb.hidden = true;
+      const fbMsg = this.el("p", "auth-fallback-msg", "");
+      const fbInput = this.el("input", "auth-fallback-url");
+      fbInput.type = "text";
+      fbInput.readOnly = true;
+      fbInput.id = `${kind}-auth-url`;
+      fbInput.dataset.action = "auth-url";
+      fbInput.spellcheck = false;
+      fbInput.setAttribute("aria-label", "Sign-in URL — copy it and open it in a new tab");
+      const fbCopy = this.el("button", "button small", "Copy");
+      fbCopy.type = "button";
+      fbCopy.dataset.action = "copy-auth-url";
+      fbCopy.dataset.kind = kind;
+      fbCopy.dataset.platform = kind;
+      const fbNote = this.el("p", "auth-fallback-note",
+        "Open this link in a new tab, sign in, then copy the URL or JSON you land on and paste it below.");
+      fb.appendChild(fbMsg);
+      fb.appendChild(fbInput);
+      fb.appendChild(fbCopy);
+      fb.appendChild(fbNote);
+      d.appendChild(fb);
+    }
     if (btn) d.appendChild(btn);
     d.appendChild(err);
     return d;

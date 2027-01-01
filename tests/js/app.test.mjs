@@ -953,6 +953,146 @@ test("Amazon Luna appears as a connectable library source", async () => {
   assert.equal(mod.getState().accounts.amazon, false, "not linked by default");
 });
 
+test("GOG link opens the auth popup synchronously in the click gesture", async () => {
+  const { env } = await boot();
+  bringKey(env);
+  // Regression: loginGog used to be async, so the popup was opened after a
+  // microtask and could be blocked by popup blockers. It must be open with the
+  // click, before any settle.
+  byAction(env, "link", "gog").dispatch("click");
+  assert.equal(env.opened.length, 1, "popup opened with the click");
+  assert.equal(env.opened[0].name, "gog-link");
+  await settle();
+  assert.equal(env.opened.length, 1, "no second, deferred popup");
+});
+
+test("GOG popup failure falls back to a copyable sign-in URL", async () => {
+  const { env } = await boot();
+  bringKey(env);
+  env.window.open = undefined;   // webview / stripped browser
+  byAction(env, "link", "gog").dispatch("click");
+
+  assert.equal(env.opened.length, 0, "no popup attempted");
+  const fb = env.document.getElementById("gog-auth-fallback");
+  assert.ok(fb, "fallback block exists in the paste card");
+  assert.equal(fb.hidden, false, "fallback is revealed");
+  const input = fb.querySelector("input");
+  assert.ok(input.value.startsWith("https://auth.gog.com/auth?"),
+    "the full generated URL is shown, not just the redirect URI");
+  assert.ok(new URL(input.value).searchParams.get("state"),
+    "the URL carries the oauth state so the paste flow still validates");
+  assert.ok(env.sessionStorage.getItem("gog_oauth_state"), "state kept for the paste flow");
+  assert.ok(fb.querySelector('button[data-action="copy-auth-url"]'), "copy button present");
+  const landing = env.document.getElementById("gog-code");
+  assert.ok(landing, "landing-code input left intact");
+  assert.equal(landing.value, "", "not prefilled with the sign-in URL");
+  assert.ok(env.document.getElementById("gog-error").textContent.includes("Popups"),
+    "a friendly message replaces the raw TypeError");
+});
+
+test("Epic popup failure falls back and does nothing silent", async () => {
+  const { env } = await boot();
+  bringKey(env);
+  env.window.open = () => null;   // blocked popup
+  byAction(env, "link", "epic").dispatch("click");
+
+  assert.equal(env.opened.length, 0, "no popup opened");
+  const fb = env.document.getElementById("epic-auth-fallback");
+  assert.ok(fb, "fallback revealed for Epic");
+  assert.equal(fb.hidden, false);
+  assert.ok(fb.querySelector("input").value.startsWith("https://www.epicgames.com/id/login?"),
+    "Epic sign-in URL shown");
+  assert.ok(fb.querySelector('button[data-action="copy-auth-url"]'), "copy button present");
+  assert.equal(env.document.getElementById("epic-code").value, "");
+});
+
+test("a throwing window.open is caught, not an uncaught error", async () => {
+  const { env } = await boot();
+  bringKey(env);
+  env.window.open = () => { throw new Error("window.open is not a function"); };
+  byAction(env, "link", "amazon").dispatch("click");
+  await settle();   // Amazon is async: let the PKCE digest resolve the chain
+
+  const fb = env.document.getElementById("amazon-auth-fallback");
+  assert.ok(fb, "fallback shown after the popup threw");
+  assert.equal(fb.hidden, false);
+  assert.ok(fb.querySelector("input").value.startsWith("https://amazon.com/ap/signin?"),
+    "Amazon sign-in URL shown");
+  assert.equal(env.opened.length, 0, "no popup");
+  assert.equal(env.document.getElementById("amazon-code").value, "");
+});
+
+test("the fallback URL survives a re-render of the cards", async () => {
+  const { env } = await boot();
+  bringKey(env);
+  env.window.open = undefined;
+  byAction(env, "link", "epic").dispatch("click");
+  const fb = env.document.getElementById("epic-auth-fallback");
+  const url = fb.querySelector("input").value;
+  assert.equal(fb.hidden, false);
+
+  // Saving any key rebuilds onboarding: the cards are recreated. The URL must
+  // come back from state, not be lost with the old DOM.
+  byAction(env, "save-key").dispatch("click");
+  await settle();
+
+  const fb2 = env.document.getElementById("epic-auth-fallback");
+  assert.ok(fb2, "fallback block re-rendered");
+  assert.equal(fb2.hidden, false, "still revealed after rebuild");
+  assert.equal(fb2.querySelector("input").value, url, "the sign-in URL is restored");
+});
+
+test("each platform's fallback keeps its own URL across a re-render", async () => {
+  const { env } = await boot();
+  bringKey(env);
+  env.window.open = undefined;
+  byAction(env, "link", "gog").dispatch("click");
+  const gogUrl = env.document.getElementById("gog-auth-url").value;
+  byAction(env, "link", "epic").dispatch("click");
+  const epicUrl = env.document.getElementById("epic-auth-url").value;
+  assert.notEqual(gogUrl, epicUrl, "different providers produce different URLs");
+
+  // Rebuild: each card must restore its own URL, not the last one.
+  byAction(env, "save-key").dispatch("click");
+  await settle();
+  assert.equal(env.document.getElementById("gog-auth-url").value, gogUrl,
+    "GOG restores its own URL after a rebuild");
+  assert.equal(env.document.getElementById("epic-auth-url").value, epicUrl,
+    "Epic restores its own URL after a rebuild");
+});
+
+test("popup failure does not break the paste flow: copy then paste still links", async () => {
+  const { env, mod } = await boot();
+  bringKey(env);
+  env.fetchRoutes.push((url) => {
+    if (url.includes("/api/gog_exchange")) return { json: { access_token: "gog-tok", user_id: "u1" } };
+    if (url.includes("/api/gog_games")) return { json: { games: [{ id: "GOG:1", name: "Witcher 3", platform: "GOG", hours: 12 }] } };
+    if (url.includes("/api/prices")) return { json: { prices: { "GOG:1": 300 } } };
+    return null;
+  });
+
+  env.window.open = undefined;
+  byAction(env, "link", "gog").dispatch("click");
+  const url = env.document.getElementById("gog-auth-fallback").querySelector("input").value;
+  const state = new URL(url).searchParams.get("state");
+  assert.equal(env.sessionStorage.getItem("gog_oauth_state"), state, "state round-trips");
+
+  // Copy path must not throw with no clipboard in the stub.
+  byAction(env, "copy-auth-url", "gog").dispatch("click");
+  assert.ok(env.document.getElementById("gog-error").textContent.length > 0,
+    "copy reports either success or a manual-copy hint");
+
+  // Paste the landing URL still exchanges and scans.
+  const input = env.document.getElementById("gog-code");
+  input.value = "https://embed.gog.com/on_login_success?origin=client"
+    + `&code=PASTED_GOG_CODE_123&state=${encodeURIComponent(state)}`;
+  byAction(env, "submit-gog").dispatch("click");
+  await settle();
+  assert.equal(env.localStorage.getItem("gog_access_token"), "gog-tok");
+  assert.equal(mod.getState().phase, "ready");
+  assert.equal(mod.getState().rows.length, 1);
+});
+
 test("Amazon login builds a PKCE signin and the pasted redirect exchanges it", async () => {
   const { env, mod } = await boot();
   env.fetchRoutes.push((url) => {

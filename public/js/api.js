@@ -292,7 +292,7 @@ export async function verifySteam(queryString) {
  */
 export const GOG_REDIRECT_URI = "https://embed.gog.com/on_login_success?origin=client";
 
-export async function loginGog() {
+export function loginGog() {
   const state = crypto.randomUUID();
   sessionStorage.setItem("gog_oauth_state", state);
   const params = new URLSearchParams({
